@@ -2,56 +2,67 @@
 
 **Изолированная Linux-виртуальная машина для AI-агента — аналог «Sky»/Skydive, но в песочнице на вашем компьютере.**
 
-Агент выполняет задачи в отдельной ВМ на QEMU (свой экран, свой рабочий стол, свой SSH), пока вы продолжаете работать на хосте. Работает на **Windows**, **Linux** и **macOS**; X11 на хосте не нужен — X11 (Xvfb + Openbox) живёт только внутри ВМ.
+Агент выполняет задачи в отдельной ВМ на QEMU (свой экран, свой рабочий стол, свой SSH), пока вы продолжаете работать на хосте. На **Windows** установка не требует вообще ничего: один `sky-lab.cmd` сам скачивает портативные Python, QEMU и (при необходимости) OpenSSH в папку пользователя — без администратора, без UAC и без установки программ в систему. X11 на хосте не нужен — Xvfb + Openbox живут только внутри ВМ.
 
 > Проект не связан с OpenAI. «Sky» — продукт компании Software Applications, купленной OpenAI; здесь — независимая open-source реализация идеи «агент в отдельной ВМ».
 
+## Windows: установка в один шаг
+
+1. Скачайте/клонируйте репозиторий (можно просто ZIP с GitHub).
+2. Запустите в его папке:
+
+```powershell
+.\sky-lab.cmd
+```
+
+Или дважды щёлкните `sky-lab.cmd` в Проводнике.
+
+Скрипт сам:
+- скачает **портативный Python 3.12 embeddable** (~11 МБ) в `%LOCALAPPDATA%\sky-lab-vm\tools\python`;
+- найдёт встроенный OpenSSH Client, а если его нет — скачает портативный Win32-OpenSSH в `%LOCALAPPDATA%\sky-lab-vm\tools\openssh`;
+- скачает **портативный QEMU 11.2.0 для Windows x64** (~66 МБ) из [GitHub Release](https://github.com/ck3drz/sky-lab-vm/releases/tag/qemu-20261218) и распакует в `%LOCALAPPDATA%\sky-lab-vm\tools\qemu` — **без установки и без прав администратора**;
+- скачает образ Debian 12 genericcloud (~330 МБ) и один раз настроит ВМ через cloud-init;
+- установит навык `vm-use` в `%USERPROFILE%\.config\gigatool\skills\vm-use\`;
+- создаст постоянный лаунчер `%LOCALAPPDATA%\sky-lab-vm\sky-lab.cmd`.
+
+После этого перезапустите Мультитул, чтобы навык появился в списке. Никакой Python, QEMU, OpenSSH или X11 на Windows вручную устанавливать не нужно. Нужен только интернет при первом запуске и ~3 ГБ на диске (плюс место под ВМ, qcow2 растёт по мере работы).
+
+Проверка и дальнейшая работа:
+
+```powershell
+& "$env:LOCALAPPDATA\sky-lab-vm\sky-lab.cmd" status
+& "$env:LOCALAPPDATA\sky-lab-vm\sky-lab.cmd" exec "uname -a"
+```
+
+Или из папки репозитория: `.\sky-lab.cmd status`, `.\sky-lab.cmd screenshot` и т. д.
+
+**Про скорость.** Windows Hypervisor Platform (WHPX) — необязательное ускорение: без него ВМ работает на TCG (медленнее, но запускается без администратора). Если хотите быстрее и у вас есть права администратора, включите компонент «Платформа гипервизора Windows» и перезагрузитесь:
+
+```powershell
+Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All
+```
+
+После этого `vm_use.py` сам выберет WHPX, а при недоступности откатится на TCG.
+
 ## Что внутри
 
+- `sky-lab.cmd` + `scripts/windows-bootstrap.ps1` — установка для Windows без дополнительных программ.
 - `scripts/vm_use.py` — один CLI на Python 3 (только стандартная библиотека): `setup`, `start/stop`, `exec`, `launch`, `screenshot`, `active`, `click`, `type`, `key`, `clipboard`, `snapshot/restore`.
-- `skills/vm-use/SKILL.md` — навык для AI-ассистентов (Мультитул, Claude Code, Codex и совместимых): учит агента работать с ВМ, проверять результат скриншотами и не трогать хост.
+- `skills/vm-use/SKILL.md` — навык для AI-ассистентов (Мультитул, Claude Code, Codex и совместимых).
 - `scripts/install.py` — устанавливает навык и скрипт в `~/.config/gigatool/skills/vm-use/`.
-- `tests/` — юнит-тесты логики QEMU-аргументов, cloud-config и seed-сервера.
+- `tests/` — юнит-тесты логики QEMU-аргументов, cloud-config, seed-сервера, автопоиска инструментов и упаковки.
+- `NOTICE.md` — информация о лицензии портативного QEMU в GitHub Release.
 
 ## Как это работает
 
-1. `setup` скачивает официальный **Debian 12 genericcloud** образ (~330 МБ), создаёт SSH-ключ `~/.ssh/sky-lab_ed25519` и qcow2-диск на 23 ГБ.
-2. При первом запуске cloud-init получает `user-data`/`meta-data` по HTTP через SMBIOS (`ds=nocloud-net;s=http://10.0.2.2:PORT/`) — **без seed.iso и без genisoimage**, одинаково на Windows и Linux. После установки пакетов создаётся маркер `.provisioned`.
-3. В ВМ поднимаются `Xvfb :99` (1280×800) и `openbox`; `xdotool`, `scrot`, `xterm`, `xclip` уже установлены. SSH — `127.0.0.1:2222`, пользователь `agent` с беспарольным sudo.
-4. Агент управляет ВМ через SSH: `screenshot` возвращает PNG, `click/type/key` используют `xdotool`, `exec` — обычный shell. Снапшоты холодные (`qemu-img snapshot`): ВМ останавливается, снимается/откатывается состояние, запускается снова.
+1. При первом запуске cloud-init получает `user-data`/`meta-data` по HTTP через SMBIOS (`ds=nocloud-net;s=http://10.0.2.2:PORT/`) — без `seed.iso` и без `genisoimage`. После установки пакетов создаётся маркер `.provisioned`.
+2. В ВМ поднимаются `Xvfb :99` (1280×800) и `openbox`; `xdotool`, `scrot`, `xterm`, `xclip` уже установлены. SSH — `127.0.0.1:2222`, пользователь `agent` с беспарольным sudo.
+3. Агент управляет ВМ через SSH: `screenshot` возвращает PNG, `click/type/key` используют `xdotool`, `exec` — обычный shell. Снапшоты холодные (`qemu-img snapshot`): ВМ останавливается, снимается/откатывается состояние, запускается снова.
+4. На Windows `vm_use.py` находит портативные инструменты в `%LOCALAPPDATA%\sky-lab-vm\tools` и не требует установки QEMU/Python в систему.
 
-## Требования
+## Linux и macOS
 
-- **Python 3.9+** (стандартная библиотека, pip не нужен).
-- **QEMU** (8+): `qemu-system-x86_64` и `qemu-img`.
-- **OpenSSH Client** (`ssh`, `ssh-keygen`):
-  - Windows 10/11: компонент «Клиент OpenSSH» (обычно уже установлен);
-  - Linux: пакет `openssh-client`.
-- **Виртуализация:**
-  - **Windows:** включите компонент «Платформа гипервизора Windows» (Windows Hypervisor Platform) в «Компоненты Windows» или в PowerShell от администратора:
-    ```powershell
-    Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All
-    ```
-    после чего перезагрузитесь. Без WHPX скрипт упадёт на медленный TCG-режим (работает, но очень медленно).
-  - **Linux:** KVM и доступ к `/dev/kvm` (обычно добавьте пользователя в группу `kvm` или `input`).
-  - **macOS:** QEMU с HVF (обычно работает из коробки).
-- **Ресурсы:** ~25 ГБ свободного диска (qcow2 растёт по мере использования), 1,5–2 ГБ RAM для ВМ. На слабой машине оставьте хосту запас RAM; при необходимости уменьшите `SKY_LAB_MEM`.
-- Windows: QEMU ставится с [qemu.weilnetz.de](https://qemu.weilnetz.de/w64/) или [qemu.org/download](https://www.qemu.org/download/#windows). Если `qemu-system-x86_64.exe` не в PATH — задайте `QEMU_BIN` (см. ниже).
-
-## Быстрый старт
-
-### Windows (PowerShell)
-
-```powershell
-git clone <URL-репозитория> sky-lab-vm
-cd sky-lab-vm
-py -3 scripts\vm_use.py setup
-py -3 scripts\install.py
-```
-
-`setup` скачает образ и один раз настроит ВМ (первый запуск может занять несколько минут: cloud-init ставит пакеты). После `install.py` перезапустите Мультитул/другой агент, чтобы навык `vm-use` появился в списке.
-
-### Linux / macOS
+На Linux/macOS нужны системные `python3`, `qemu-system-x86_64`/`qemu-img` и `ssh`/`ssh-keygen` (на Linux — KVM и доступ к `/dev/kvm`, на macOS — HVF). Установка:
 
 ```bash
 git clone <URL-репозитория> sky-lab-vm
@@ -60,32 +71,33 @@ python3 scripts/vm_use.py setup
 python3 scripts/install.py
 ```
 
-Проверка: `python3 scripts/vm_use.py status`.
+Проверка: `python3 scripts/vm_use.py status`. На Linux/macOS портативные QEMU/Python из Windows-релиза не используются.
 
 ## Использование
 
-Пусть `V=~/.config/gigatool/skills/vm-use/scripts/vm_use.py` (Windows: `py -3 $env:USERPROFILE\.config\gigatool\skills\vm-use\scripts\vm_use.py`).
+Linux/macOS: `python3 ~/.config/gigatool/skills/vm-use/scripts/vm_use.py <команда>`.
+Windows: `%LOCALAPPDATA%\sky-lab-vm\sky-lab.cmd <команда>`.
 
 ```bash
-python3 $V status
-python3 $V start
-python3 $V exec "uname -a; free -m"
-python3 $V launch "xterm -geometry 80x24+40+40"
-python3 $V active
-python3 $V screenshot
-python3 $V type "привет"
-python3 $V key Return
-python3 $V click --at 640 400
-python3 $V clipboard set "текст"
-python3 $V snapshot base-clean
-python3 $V restore base-clean
-python3 $V snapshots
-python3 $V stop
+vm_use.py status
+vm_use.py start
+vm_use.py exec "uname -a; free -m"
+vm_use.py launch "xterm -geometry 80x24+40+40"
+vm_use.py active
+vm_use.py screenshot
+vm_use.py type "привет"
+vm_use.py key Return
+vm_use.py click --at 640 400
+vm_use.py clipboard set "текст"
+vm_use.py snapshot base-clean
+vm_use.py restore base-clean
+vm_use.py snapshots
+vm_use.py stop
 ```
 
-Примеры для агента:
+Примеры задач для агента:
 
-- «Сделай скриншот окна в ВМ и опиши, что видно».
+- «Сделай скриншот экрана ВМ и опиши, что видно».
 - «Открой xterm в ВМ, выполни `python3 --version` и покажи вывод».
 - «Сделай снапшот before-task, выполни задачу, откатись при ошибке».
 
@@ -101,23 +113,19 @@ python3 $V stop
 | `SKY_LAB_ACCEL` | авто | список ускорений через запятую, например `whpx,tcg` или `kvm` |
 | `SKY_LAB_CLOUD_INIT_TIMEOUT` | `1800` | ожидание cloud-init при первом запуске, с |
 | `SKY_LAB_IMAGE_URL` | Debian 12 cloud | URL базового образа |
+| `SKY_LAB_TOOLS` | `%LOCALAPPDATA%\sky-lab-vm\tools` (Win) / `~/.sky-lab-vm/tools` | где искать портативные инструменты |
 | `QEMU_BIN` | автопоиск | путь к `qemu-system-x86_64(.exe)` или папке QEMU |
 | `QEMU_IMG` | автопоиск | путь к `qemu-img(.exe)` или папке QEMU |
+| `SKY_LAB_SSH` / `SKY_LAB_SSH_KEYGEN` | автопоиск | путь к `ssh` и `ssh-keygen` |
 
-Пример для Windows, если QEMU установлен в нестандартное место:
+## Windows: детали
 
-```powershell
-$env:QEMU_BIN = "C:\Program Files\qemu\qemu-system-x86_64.exe"
-py -3 scripts\vm_use.py setup
-```
-
-## Windows: подводные камни
-
-- Без WHPX ВМ запустится на TCG и будет очень медленной; включите `HypervisorPlatform` и перезагрузитесь.
-- QEMU на Windows запускается скриптом как отдельный процесс без `-daemonize`; пути к диску и логам относительные (рабочая папка — папка ВМ), чтобы не ломаться на `C:\`.
-- Если `ssh`/`ssh-keygen` не найдены, включите компонент «Клиент OpenSSH».
-- Скрипт не использует ISO/genisoimage и не требует WSL2.
-- Если ВМ не стартует, посмотрите `%USERPROFILE%\vms\sky-lab\qemu.log` и `serial.log`; для диагностики можно задать `SKY_LAB_ACCEL=tcg`.
+- Портативный QEMU лежит в GitHub Release `qemu-20261218` и распаковывается в `%LOCALAPPDATA%\sky-lab-vm\tools\qemu`; в архив входят `qemu-system-x86_64.exe`, `qemu-img.exe`, нужные DLL и x86_64-firmware. `sky-lab.cmd` проверяет SHA-256 архива.
+- Если скачать портативный архив не удалось (например, у форка нет релиза), bootstrap откатывается к официальному установщику QEMU (потребует UAC/администратора). При обычной работе права администратора не нужны.
+- Портативный Python 3.12 embeddable не ставится в систему и не меняет PATH; его использует только лаунчер `sky-lab.cmd`.
+- Если встроенный OpenSSH отсутствует, Portable OpenSSH распаковывается в `%LOCALAPPDATA%\sky-lab-vm\tools\openssh`; служба `sshd` не нужна.
+- Если ВМ не стартует, смотрите `%USERPROFILE%\vms\sky-lab\qemu.log` и `serial.log`; для диагностики можно задать `SKY_LAB_ACCEL=tcg`.
+- Для запуска `vm_use.py` напрямую (для разработки) можно указать `QEMU_BIN`, `QEMU_IMG`, `SKY_LAB_TOOLS` вручную; обычным пользователям это не нужно.
 
 ## Ограничения и безопасность
 
@@ -134,8 +142,8 @@ py -3 scripts\vm_use.py setup
 python3 -m unittest discover -s tests -v
 ```
 
-Проверяются формирование команд QEMU для KVM/WHPX/TCG, cloud-config, seed HTTP-сервер и проверка PID. Реальный прогон ВМ требует QEMU и виртуализации.
+Проверяются формирование команд QEMU для KVM/WHPX/TCG, cloud-config, seed HTTP-сервер, проверка PID, автопоиск портативных инструментов и наличие Windows-bootstrap. Реальный прогон ВМ требует QEMU и виртуализации; Windows-ветка проверена юнит-тестами и статической проверкой скриптов.
 
 ## Лицензия
 
-MIT — см. [LICENSE](LICENSE).
+MIT — см. [LICENSE](LICENSE). Сторонние компоненты — см. [NOTICE.md](NOTICE.md).

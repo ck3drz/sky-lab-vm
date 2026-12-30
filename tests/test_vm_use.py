@@ -127,6 +127,42 @@ class LocalToolsTest(unittest.TestCase):
             with self.assertRaises(vm.VmUseError):
                 vm.find_qemu()
 
+    def test_find_windows_portable_tools_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tools = Path(tmp) / "tools"
+            qemu = tools / "qemu"
+            qemu.mkdir(parents=True)
+            qemu_exe = qemu / "qemu-system-x86_64.exe"
+            qemu_img = qemu / "qemu-img.exe"
+            qemu_exe.write_text("exe", encoding="utf-8")
+            qemu_img.write_text("exe", encoding="utf-8")
+            ssh_dir = tools / "openssh" / "OpenSSH-Win64"
+            ssh_dir.mkdir(parents=True)
+            for name in ("ssh.exe", "ssh-keygen.exe"):
+                (ssh_dir / name).write_text("exe", encoding="utf-8")
+            env = {"QEMU_BIN": "", "QEMU_IMG": "", "SKY_LAB_SSH": "", "SKY_LAB_SSH_KEYGEN": ""}
+            with mock.patch.object(vm, "TOOLS_DIR", tools), mock.patch.object(vm, "IS_WIN", True), \
+                    mock.patch.object(vm, "_which_any", return_value=None), \
+                    mock.patch.object(vm, "_windows_program_dirs", return_value=[]), \
+                    mock.patch.object(vm, "_openssh_candidate_dirs", return_value=[ssh_dir]), \
+                    mock.patch.dict(os.environ, env, clear=False):
+                self.assertEqual(vm.find_qemu(), str(qemu_exe))
+                self.assertEqual(vm.find_qemu_img(), str(qemu_img))
+                self.assertEqual(vm.find_ssh(), str(ssh_dir / "ssh.exe"))
+                self.assertEqual(vm.find_ssh_keygen(), str(ssh_dir / "ssh-keygen.exe"))
+
+
+class PackagingTest(unittest.TestCase):
+    def test_windows_launchers_present(self):
+        cmd = (ROOT / "sky-lab.cmd").read_text(encoding="utf-8")
+        ps1 = (ROOT / "scripts" / "windows-bootstrap.ps1").read_text(encoding="utf-8")
+        self.assertIn("windows-bootstrap.ps1", cmd)
+        self.assertIn("qemu-win64-portable.zip", ps1)
+        self.assertIn("90ae04e79de30cf6d3237bc019298a5a4fe0d8876c879f722f35631f1eb7624f", ps1)
+        self.assertIn("python-3.12.10-embed-amd64.zip", ps1)
+        self.assertIn("OpenSSH-Win64.zip", ps1)
+        self.assertTrue(ps1.isascii())
+
 
 if __name__ == "__main__":
     unittest.main()

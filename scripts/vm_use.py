@@ -60,6 +60,11 @@ KNOWN_HOSTS = VM_DIR / "known_hosts"
 SERIAL_LOG = VM_DIR / "serial.log"
 QEMU_LOG = VM_DIR / "qemu.log"
 OUT_DIR = Path("/tmp/gigatool/vm-use") if not IS_WIN else Path.home() / "AppData" / "Local" / "Temp" / "gigatool-vm-use"
+if IS_WIN:
+    _default_tools = Path(os.environ.get("LOCALAPPDATA", str(HOME / "AppData" / "Local"))) / "sky-lab-vm" / "tools"
+else:
+    _default_tools = HOME / ".sky-lab-vm" / "tools"
+TOOLS_DIR = Path(os.environ.get("SKY_LAB_TOOLS", str(_default_tools))).expanduser()
 
 DEFAULT_PACKAGES = [
     "xvfb",
@@ -105,53 +110,147 @@ def which_or_raise(names, what):
     raise VmUseError("не найдено: %s. Установи %s и добавь в PATH." % (names[0], what))
 
 
+def _which_any(names):
+    for name in names:
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def _windows_program_dirs():
+    if not IS_WIN:
+        return []
+    dirs = []
+    for env_name in ("ProgramFiles", "ProgramFiles(x86)"):
+        value = os.environ.get(env_name)
+        if value:
+            dirs.append(Path(value) / "qemu")
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        dirs.append(Path(local) / "Programs" / "qemu")
+    dirs.append(HOME / "scoop" / "apps" / "qemu" / "current")
+    return dirs
+
+
+def _qemu_candidate_dirs():
+    dirs = [TOOLS_DIR / "qemu"]
+    dirs.extend(_windows_program_dirs())
+    return dirs
+
+
 def find_qemu():
     explicit = os.environ.get("QEMU_BIN")
+    binary = "qemu-system-x86_64.exe" if IS_WIN else "qemu-system-x86_64"
     if explicit:
         path = Path(explicit).expanduser()
         if path.is_dir():
-            candidate = path / ("qemu-system-x86_64.exe" if IS_WIN else "qemu-system-x86_64")
+            candidate = path / binary
             if candidate.exists():
                 return str(candidate)
         elif path.exists():
             return str(path)
         raise VmUseError("QEMU_BIN указывает на несуществующий путь: %s" % explicit)
     names = ["qemu-system-x86_64.exe", "qemu-system-x86_64"] if IS_WIN else ["qemu-system-x86_64"]
-    found = which_or_raise(names, "QEMU")
-    return found
+    found = _which_any(names)
+    if found:
+        return found
+    for directory in _qemu_candidate_dirs():
+        candidate = directory / binary
+        if candidate.is_file():
+            return str(candidate)
+    raise VmUseError(
+        "не найден qemu-system-x86_64. На Windows запусти sky-lab.cmd (он скачает портативный QEMU), "
+        "иначе установи QEMU или задай QEMU_BIN."
+    )
 
 
 def find_qemu_img():
     explicit = os.environ.get("QEMU_IMG")
+    binary = "qemu-img.exe" if IS_WIN else "qemu-img"
     if explicit:
         path = Path(explicit).expanduser()
         if path.is_file():
             return str(path)
         if path.is_dir():
-            candidate = path / ("qemu-img.exe" if IS_WIN else "qemu-img")
+            candidate = path / binary
             if candidate.exists():
                 return str(candidate)
         raise VmUseError("QEMU_IMG указывает на несуществующий путь: %s" % explicit)
     names = ["qemu-img.exe", "qemu-img"] if IS_WIN else ["qemu-img"]
-    return which_or_raise(names, "QEMU")
+    found = _which_any(names)
+    if found:
+        return found
+    for directory in _qemu_candidate_dirs():
+        candidate = directory / binary
+        if candidate.is_file():
+            return str(candidate)
+    try:
+        beside = Path(find_qemu()).parent / binary
+        if beside.is_file():
+            return str(beside)
+    except VmUseError:
+        pass
+    raise VmUseError("не найден qemu-img; установи QEMU или задай QEMU_IMG.")
+
+
+def _openssh_candidate_dirs():
+    dirs = []
+    if IS_WIN:
+        dirs.append(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "OpenSSH")
+    dirs.append(TOOLS_DIR / "openssh")
+    return dirs
+
+
+def _find_openssh_file(filename):
+    for directory in _openssh_candidate_dirs():
+        if not directory.is_dir():
+            continue
+        direct = directory / filename
+        if direct.is_file():
+            return str(direct)
+        for pattern in ("*/" + filename, "*/*/" + filename):
+            for found in directory.glob(pattern):
+                if found.is_file():
+                    return str(found)
+    return None
 
 
 def find_ssh():
-    if IS_WIN:
-        system_ssh = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "OpenSSH" / "ssh.exe"
-        if system_ssh.exists():
-            return str(system_ssh)
-    return which_or_raise(["ssh.exe", "ssh"] if IS_WIN else ["ssh"], "OpenSSH Client")
+    explicit = os.environ.get("SKY_LAB_SSH")
+    if explicit and Path(explicit).is_file():
+        return str(Path(explicit))
+    found = _find_openssh_file("ssh.exe")
+    if found:
+        return found
+    names = ["ssh.exe", "ssh"] if IS_WIN else ["ssh"]
+    found = _which_any(names)
+    if found:
+        return found
+    raise VmUseError(
+        "не найден ssh. На Windows запусти sky-lab.cmd (он скачает портативный OpenSSH при необходимости), "
+        "иначе включи OpenSSH Client."
+    )
 
 
 def find_ssh_keygen():
-    if IS_WIN:
-        system_keygen = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "OpenSSH" / "ssh-keygen.exe"
-        if system_keygen.exists():
-            return str(system_keygen)
-    return which_or_raise(
-        ["ssh-keygen.exe", "ssh-keygen"] if IS_WIN else ["ssh-keygen"], "OpenSSH Client"
-    )
+    explicit = os.environ.get("SKY_LAB_SSH_KEYGEN")
+    if explicit and Path(explicit).is_file():
+        return str(Path(explicit))
+    found = _find_openssh_file("ssh-keygen.exe")
+    if found:
+        return found
+    try:
+        beside = Path(find_ssh()).parent / ("ssh-keygen.exe" if IS_WIN else "ssh-keygen")
+        if beside.is_file():
+            return str(beside)
+    except VmUseError:
+        pass
+    names = ["ssh-keygen.exe", "ssh-keygen"] if IS_WIN else ["ssh-keygen"]
+    found = _which_any(names)
+    if found:
+        return found
+    raise VmUseError("не найден ssh-keygen; включи OpenSSH Client или запусти sky-lab.cmd.")
 
 
 def run_local(cmd, *, input_text=None, timeout=60, check=True, cwd=None):

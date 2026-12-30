@@ -7,20 +7,18 @@ description: Управляет изолированной Linux-виртуал�
 
 `sky-lab` — лёгкая Debian-ВМ на QEMU с отдельным X11-экраном `:99` (Xvfb 1280×800 + Openbox). Она изолирована от рабочего стола хоста: можно работать в ней, пока пользователь пользуется компьютером. Поддерживаются Linux (KVM), Windows (WHPX с откатом на TCG) и macOS (HVF/TCG).
 
+На **Windows** ничего дополнительно устанавливать не нужно: лаунчер `sky-lab.cmd` сам скачивает портативные Python, QEMU и (при необходимости) OpenSSH в `%LOCALAPPDATA%\sky-lab-vm\tools` и не требует прав администратора. Если пользователь ещё не запускал `sky-lab.cmd` или лаунчер отсутствует, попроси его один раз запустить `sky-lab.cmd` из папки репозитория (или скачать репозиторий и запустить `sky-lab.cmd`) — не пытайся вручную устанавливать Python/QEMU/OpenSSH.
+
 ## Запуск обёртки
 
-Скрипт устанавливается в папку навыка:
+- **Windows:** `%LOCALAPPDATA%\sky-lab-vm\sky-lab.cmd <команда>` (в PowerShell: `& "$env:LOCALAPPDATA\sky-lab-vm\sky-lab.cmd" <команда>`). В папке репозитория можно также вызывать `.\sky-lab.cmd <команда>`.
+- **Linux/macOS:** `python3 ~/.config/gigatool/skills/vm-use/scripts/vm_use.py <команда>`.
 
-- Linux/macOS: `python3 ~/.config/gigatool/skills/vm-use/scripts/vm_use.py`
-- Windows (PowerShell): `py -3 $env:USERPROFILE\.config\gigatool\skills\vm-use\scripts\vm_use.py`
-
-Ниже команды показаны как `vm_use.py <команда>`; подставляй подходящий способ запуска. Если ВМ ещё не создана, сначала один раз выполни `setup` (скачает Debian cloud image ~330 МБ, создаст SSH-ключ, диск и настроит cloud-init по SSH; первый запуск может занять несколько минут).
-
-Скрипт печатает JSON в stdout и возвращает ненулевой код при ошибке. ВМ должна быть запущена; если `status` показывает `running: false`, сначала `start`.
+Скрипт печатает JSON в stdout и возвращает ненулевой код при ошибке. ВМ должна быть запущена; если `status` показывает `running: false`, сначала `start`. Если ВМ ещё не создана, сначала один раз выполни setup (на Windows — запуск `sky-lab.cmd` без аргументов; на Linux/macOS — `vm_use.py setup`). Первый запуск может занять несколько минут: скачивается образ ~330 МБ и cloud-init ставит пакеты.
 
 ## Команды
 
-- `setup` — первичная установка ВМ (Linux/Windows/macOS).
+- `setup` — первичная установка ВМ (Linux/Windows/macOS). На Windows обычно не нужна: её вызывает `sky-lab.cmd` без аргументов.
 - `status` — запущена ли ВМ, PID, SSH, `cloud-init`, провижининг.
 - `start`, `stop [--force]` — запуск и штатное выключение ВМ.
 - `exec <команда> [--timeout N]` — выполнить shell-команду в ВМ по SSH; вернёт `exit_code`, `stdout`, `stderr`.
