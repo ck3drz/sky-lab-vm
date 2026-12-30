@@ -1,0 +1,21 @@
+# VM images and runtime data
+/vms/
+*.qcow2
+*.iso
+*.img
+*.part
+*.log
+*.pid
+known_hosts
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
