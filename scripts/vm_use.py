@@ -42,10 +42,12 @@ def _env_int(name, default):
 VM_DIR = Path(os.environ.get("SKY_LAB_DIR", str(HOME / "vms" / "sky-lab"))).expanduser()
 KEY = Path(os.environ.get("SKY_LAB_KEY", str(HOME / ".ssh" / "sky-lab_ed25519"))).expanduser()
 SSH_PORT = _env_int("SKY_LAB_SSH_PORT", 2222)
-VM_MEM = _env_int("SKY_LAB_MEM", 1536)
+WEB_PORT = _env_int("SKY_LAB_WEB_PORT", 6080)
+VM_MEM = _env_int("SKY_LAB_MEM", 2048)
 VM_SMP = _env_int("SKY_LAB_SMP", 2)
 CLOUD_INIT_TIMEOUT = _env_int("SKY_LAB_CLOUD_INIT_TIMEOUT", 1800)
 DISPLAY = ":99"
+UI_URL = "http://127.0.0.1:%d/vnc.html?autoconnect=1&resize=scale" % WEB_PORT
 IMAGE_URL = os.environ.get(
     "SKY_LAB_IMAGE_URL",
     "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.qcow2",
@@ -76,6 +78,19 @@ DEFAULT_PACKAGES = [
     "x11-utils",
     "x11-xserver-utils",
     "xfonts-base",
+    "fonts-dejavu-core",
+    "fonts-liberation",
+    "dbus-x11",
+    "firefox-esr",
+    "libreoffice-writer",
+    "libreoffice-calc",
+    "libreoffice-impress",
+    "libreoffice-draw",
+    "libreoffice-gtk3",
+    "libreoffice-l10n-ru",
+    "x11vnc",
+    "novnc",
+    "websockify",
     "curl",
     "ca-certificates",
 ]
@@ -87,6 +102,14 @@ if ! pgrep -f 'Xvfb :99' >/dev/null 2>&1; then
 fi
 if ! pgrep -x openbox >/dev/null 2>&1; then
   DISPLAY=:99 nohup openbox >/tmp/openbox.log 2>&1 &
+  sleep 1
+fi
+if command -v x11vnc >/dev/null 2>&1 && ! pgrep -x x11vnc >/dev/null 2>&1; then
+  nohup x11vnc -display :99 -localhost -forever -shared -nopw -rfbport 5900 >/tmp/x11vnc.log 2>&1 &
+  sleep 1
+fi
+if command -v websockify >/dev/null 2>&1 && ! pgrep -f 'websockify.*6080' >/dev/null 2>&1; then
+  nohup websockify --web=/usr/share/novnc 0.0.0.0:6080 127.0.0.1:5900 >/tmp/novnc.log 2>&1 &
   sleep 1
 fi
 """
@@ -396,7 +419,8 @@ def qemu_args(accel, smbios_url=None, mem=None, smp=None):
         "-drive",
         "file=%s,if=virtio,format=qcow2" % DISK.name,
         "-nic",
-        "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:%d-:22" % SSH_PORT,
+        "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:%d-:22,hostfwd=tcp:127.0.0.1:%d-:6080"
+        % (SSH_PORT, WEB_PORT),
         "-device",
         "virtio-rng-pci",
         "-display",
@@ -721,6 +745,8 @@ def cmd_status(_args):
         "mem_mb": VM_MEM,
         "smp": VM_SMP,
         "ssh_port": SSH_PORT,
+        "web_port": WEB_PORT,
+        "ui_url": UI_URL,
         "provisioned": MARKER.exists(),
     }
     if running:
@@ -740,6 +766,72 @@ def cmd_start(_args):
     started = start_vm()
     ensure_display()
     return {"ok": True, "started": started, "pid": read_pid(), "running": is_running()}
+
+
+def cmd_ui(args):
+    ensure_display()
+    page = "http://127.0.0.1:%d/vnc.html" % WEB_PORT
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(page, timeout=5) as response:
+            status = getattr(response, "status", 200)
+            if status != 200:
+                raise VmUseError("noVNC вернул HTTP %s" % status)
+    except VmUseError:
+        raise
+    except Exception as exc:
+        raise VmUseError(
+            "веб-интерфейс ВМ недоступен на 127.0.0.1:%d (%s). Перезапусти ВМ "
+            "(stop/start), чтобы применить проброс порта, и убедись, что в ВМ установлены "
+            "x11vnc, novnc и websockify (см. команду apps)." % (WEB_PORT, exc)
+        )
+    opened = False
+    if args.open:
+        try:
+            import webbrowser
+
+            opened = bool(webbrowser.open(UI_URL))
+        except Exception:
+            opened = False
+    return {
+        "ok": True,
+        "url": UI_URL,
+        "opened": opened,
+        "port": WEB_PORT,
+        "note": "Открой URL в браузере на хосте. Пароли и секреты пользователь вводит сам в окне ВМ; агент не должен их печатать.",
+    }
+
+
+def cmd_apps(args):
+    ensure_running()
+    packages = " ".join(shlex.quote(p) for p in DEFAULT_PACKAGES)
+    helper_b64 = base64.b64encode(DISPLAY_HELPER.encode("utf-8")).decode("ascii")
+    remote = (
+        "sudo DEBIAN_FRONTEND=noninteractive apt-get update && "
+        "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y %s && "
+        "printf '%%s' %s | base64 -d | sudo tee /usr/local/bin/vm-display-start >/dev/null && "
+        "sudo chmod 0755 /usr/local/bin/vm-display-start && "
+        "/usr/local/bin/vm-display-start"
+        % (packages, helper_b64)
+    )
+    try:
+        proc = ssh_exec(remote, timeout=args.timeout)
+    except subprocess.TimeoutExpired:
+        raise VmUseError("установка пакетов в ВМ превысила таймаут %d с" % args.timeout)
+    tail = "\n".join((proc.stdout or "").splitlines()[-15:])
+    if proc.returncode != 0:
+        err = "\n".join((proc.stderr or "").splitlines()[-15:])
+        raise VmUseError(
+            "не удалось установить пакеты в ВМ (код %d): %s %s"
+            % (proc.returncode, tail, err)
+        )
+    ensure_display()
+    return {
+        "ok": True,
+        "packages": DEFAULT_PACKAGES,
+        "ui_url": UI_URL,
+        "tail": tail,
+    }
 
 
 def cmd_stop(args):
@@ -1023,6 +1115,14 @@ def build_parser():
 
     p = sub.add_parser("status", help="состояние ВМ и SSH")
     p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("ui", help="URL веб-интерфейса ВМ (noVNC) для пользователя")
+    p.add_argument("--open", action="store_true", help="открыть URL в браузере хоста")
+    p.set_defaults(func=cmd_ui)
+
+    p = sub.add_parser("apps", help="установить браузер, офис, шрифты и noVNC в существующую ВМ")
+    p.add_argument("--timeout", type=int, default=1800)
+    p.set_defaults(func=cmd_apps)
 
     p = sub.add_parser("start", help="запустить ВМ и Xvfb/openbox")
     p.set_defaults(func=cmd_start)

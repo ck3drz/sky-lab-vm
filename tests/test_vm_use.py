@@ -7,6 +7,7 @@ import tempfile
 import unittest
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -29,7 +30,9 @@ class QemuArgsTest(unittest.TestCase):
         self.assertNotIn("-daemonize", args)
         self.assertIn("file=sky-lab.qcow2,if=virtio,format=qcow2", args)
         self.assertIn("file:serial.log", args)
-        self.assertTrue(arg_after(args, "-nic").startswith("user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:"))
+        nic = arg_after(args, "-nic")
+        self.assertTrue(nic.startswith("user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:"))
+        self.assertIn("hostfwd=tcp:127.0.0.1:%d-:6080" % vm.WEB_PORT, nic)
         self.assertNotIn("-smbios", args)
 
     def test_windows_whpx_with_http_seed(self):
@@ -86,6 +89,27 @@ class CloudConfigTest(unittest.TestCase):
     def test_display_helper_syntax(self):
         self.assertIn("DISPLAY=:99", vm.DISPLAY_HELPER)
         self.assertIn("openbox", vm.DISPLAY_HELPER)
+        self.assertIn("x11vnc", vm.DISPLAY_HELPER)
+        self.assertIn("websockify", vm.DISPLAY_HELPER)
+        self.assertIn("/usr/share/novnc", vm.DISPLAY_HELPER)
+        self.assertIn("6080", vm.DISPLAY_HELPER)
+
+    def test_default_packages_include_desktop_apps(self):
+        expected = {
+            "firefox-esr",
+            "libreoffice-writer",
+            "libreoffice-calc",
+            "libreoffice-impress",
+            "libreoffice-gtk3",
+            "fonts-dejavu-core",
+            "x11vnc",
+            "novnc",
+            "websockify",
+        }
+        self.assertTrue(expected.issubset(set(vm.DEFAULT_PACKAGES)))
+        self.assertIn("firefox-esr", vm.build_user_data("ssh-ed25519 AAAA test"))
+        self.assertEqual(vm.UI_URL, "http://127.0.0.1:%d/vnc.html?autoconnect=1&resize=scale" % vm.WEB_PORT)
+        self.assertGreaterEqual(vm.VM_MEM, 2048)
 
 
 class SeedServerTest(unittest.TestCase):
@@ -150,6 +174,30 @@ class LocalToolsTest(unittest.TestCase):
                 self.assertEqual(vm.find_qemu_img(), str(qemu_img))
                 self.assertEqual(vm.find_ssh(), str(ssh_dir / "ssh.exe"))
                 self.assertEqual(vm.find_ssh_keygen(), str(ssh_dir / "ssh-keygen.exe"))
+
+
+class AppsUiTest(unittest.TestCase):
+    def test_cmd_apps_builds_remote_install_command(self):
+        fake_ssh = mock.Mock()
+        fake_ssh.return_value = SimpleNamespace(returncode=0, stdout="done\n", stderr="")
+        with mock.patch.object(vm, "ensure_running"), mock.patch.object(vm, "ensure_display"), \
+                mock.patch.object(vm, "ssh_exec", fake_ssh):
+            result = vm.cmd_apps(SimpleNamespace(timeout=123))
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["ui_url"], vm.UI_URL)
+        command = fake_ssh.call_args[0][0]
+        self.assertIn("apt-get install -y", command)
+        self.assertIn("firefox-esr", command)
+        self.assertIn("libreoffice-writer", command)
+        self.assertIn("x11vnc", command)
+        self.assertIn("/usr/local/bin/vm-display-start", command)
+        self.assertEqual(fake_ssh.call_args[1]["timeout"], 123)
+
+    def test_ui_url(self):
+        self.assertEqual(
+            vm.UI_URL,
+            "http://127.0.0.1:%d/vnc.html?autoconnect=1&resize=scale" % vm.WEB_PORT,
+        )
 
 
 class PackagingTest(unittest.TestCase):
